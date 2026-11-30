@@ -91,6 +91,8 @@ func run(args []string) error {
 		return runBoxSet(ctx, *dbPath, rest)
 	case "rename":
 		return runRename(ctx, *dbPath, rest)
+	case "update":
+		return runUpdate(*dbPath, rest)
 	case "version", "-version", "--version":
 		fmt.Println(versionString())
 		return nil
@@ -148,6 +150,9 @@ Commands:
            encode -S|--stats  totals: data in and out, time, speed
            encode history     past encodes (-failed, -n N; history ENCODE for one)
            encode setup       HandBrake, presets and folders
+  update   Update blurip to the latest release: update [-c|--check]
+           update keys  download MakeMKV's AACS key database (KEYDB.cfg)
+                        [-l|--language LANG] (default eng)
   version  Show the blurip version
 
 Options:

@@ -96,6 +96,12 @@ Or with Go 1.27 or later:
 go install github.com/computerguymackay/blurip@latest
 ```
 
+To update later, run `blurip update`. It downloads the latest release,
+checks it against the release's `SHA256SUMS` and replaces the binary.
+`blurip update --check` only says whether there's a newer one. If blurip
+is in a folder you can't write to, such as `/usr/local/bin`, run
+`sudo blurip update`.
+
 ## Quick start
 
 ```sh
@@ -125,6 +131,8 @@ blurip probe          # show what MakeMKV sees on each disc
 blurip drive status   # drive diagnostics (status, watch, eject)
 blurip boxset         # box sets and how far each has got (boxset fix to correct one)
 blurip rename         # rename a ripped film
+blurip update         # update blurip to the latest release (--check: just look)
+blurip update keys    # download the AACS key database (KEYDB.cfg) for MakeMKV
 blurip version
 ```
 
@@ -401,6 +409,28 @@ elsewhere is lost when it exits. blurip checks at startup that MakeMKV can
 write to your output folder and, if not, offers to allow it by running
 `flatpak override --user --filesystem=<folder> com.makemkv.MakeMKV`
 (no root needed).
+
+### AACS keys (KEYDB.cfg)
+
+MakeMKV can use a `KEYDB.cfg` key database for Blu-rays and UHDs its own
+keys don't open. `blurip update keys` downloads it from the
+[FindVUK online database](http://fvonline-db.bplaced.net/) and installs it
+in MakeMKV's folder, `~/.MakeMKV`. The Flathub MakeMKV app (Bazzite and
+other Flatpak systems) uses that folder too. If MakeMKV's preferences name
+a different data folder, blurip uses that one instead.
+
+- Nothing is downloaded when the installed copy is already up to date.
+- The file it replaces is kept as `KEYDB.cfg.bak`, one backup only.
+- A download with far fewer discs than the installed copy is refused,
+  because it's probably broken. `--force` installs it anyway.
+- The disc titles in it are in English by default. Use
+  `-l`/`--language` to choose another language, for example
+  `blurip update keys -l deu`. Naming a language always downloads.
+- `--dir DIR` installs it somewhere else.
+- `--check` only says whether the online database is newer.
+
+Nothing updates by itself: the database is only downloaded when you run
+the command.
 
 ### Settings and data
 
