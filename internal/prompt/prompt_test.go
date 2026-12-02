@@ -95,3 +95,28 @@ func TestAllowBack(t *testing.T) {
 		t.Error("not restored")
 	}
 }
+
+func TestAllowSkip(t *testing.T) {
+	var out strings.Builder
+	p := NewPrompter(strings.NewReader("s\nskip\nb\n's'\n\"b\"\n'Allo 'Allo\n"), &out)
+	if s, err := p.String("Name", ""); err != nil || s != "s" {
+		t.Errorf("without AllowSkip: %q, %v", s, err)
+	}
+	defer p.AllowBack()()
+	restore := p.AllowSkip()
+	if _, err := p.Choice("Rip?", []Option{{Value: "a", Label: "A"}}, "a"); !errors.Is(err, ErrSkip) {
+		t.Errorf("skip: %v", err)
+	}
+	if _, err := p.YesNo("OK?", true); !errors.Is(err, ErrBack) {
+		t.Errorf("b: %v", err)
+	}
+	for _, want := range []string{"s", "b", "'Allo 'Allo"} {
+		if s, err := p.String("Name", ""); err != nil || s != want {
+			t.Errorf("String = %q, %v; want %q", s, err, want)
+		}
+	}
+	restore()
+	if p.skip {
+		t.Error("not restored")
+	}
+}

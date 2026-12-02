@@ -19,12 +19,17 @@ var ErrAborted = errors.New("aborted: no more input")
 // menu.
 var ErrBack = errors.New("back")
 
+// ErrSkip is returned when "s" is answered to a question while skipping
+// is on (see AllowSkip): the caller skips the disc being asked about.
+var ErrSkip = errors.New("skip this disc")
+
 // Prompter asks questions on a terminal (or any reader/writer).
 type Prompter struct {
 	in      *bufio.Reader
 	out     io.Writer
 	ctx     context.Context
 	back    bool            // "b" answers ErrBack
+	skip    bool            // "s" answers ErrSkip
 	pending chan lineResult // a read still in progress after a cancelled question
 }
 
@@ -69,6 +74,14 @@ func (p *Prompter) AllowBack() (restore func()) {
 	return func() { p.back = was }
 }
 
+// AllowSkip makes "s" (or "skip") an answer to every question, returning
+// ErrSkip, until the returned function is called.
+func (p *Prompter) AllowSkip() (restore func()) {
+	was := p.skip
+	p.skip = true
+	return func() { p.skip = was }
+}
+
 // NewPrompter returns a Prompter reading answers from in.
 func NewPrompter(in io.Reader, out io.Writer) *Prompter {
 	return &Prompter{in: bufio.NewReader(in), out: out}
@@ -95,10 +108,36 @@ func (p *Prompter) readLine(prompt string) (string, error) {
 		return "", err
 	}
 	line = strings.TrimSpace(line)
-	if p.back && (strings.EqualFold(line, "b") || strings.EqualFold(line, "back")) {
+	isBack := strings.EqualFold(line, "b") || strings.EqualFold(line, "back")
+	isSkip := strings.EqualFold(line, "s") || strings.EqualFold(line, "skip")
+	switch {
+	case p.back && isBack:
 		return "", ErrBack
+	case p.skip && isSkip:
+		return "", ErrSkip
+	case p.back || p.skip:
+		// 'b' or "s" in quotes is the letter itself (a name, say).
+		if inner, ok := quoted(line); ok && isCommand(inner) {
+			return inner, nil
+		}
 	}
 	return line, nil
+}
+
+func quoted(s string) (string, bool) {
+	if len(s) >= 2 && (s[0] == '\'' || s[0] == '"') && s[len(s)-1] == s[0] {
+		return s[1 : len(s)-1], true
+	}
+	return "", false
+}
+
+func isCommand(s string) bool {
+	for _, c := range []string{"b", "back", "s", "skip"} {
+		if strings.EqualFold(s, c) {
+			return true
+		}
+	}
+	return false
 }
 
 // String asks for free text; an empty answer returns def.

@@ -136,6 +136,21 @@ blurip update keys    # download the AACS key database (KEYDB.cfg) for MakeMKV
 blurip version
 ```
 
+### Going back or skipping a disc
+
+At any question about a disc you've just put in, two answers work as well
+as the listed ones:
+
+- `b` goes back. For a box set, `b` under Change returns to the summary
+  ("Rip this disc like that?") with nothing changed; at the summary, or
+  for a film, it starts the disc's questions again.
+- `s` skips the disc: it isn't ripped, nothing about it is saved (its
+  episode numbers included), and it's ejected. Put it back in to start
+  again.
+
+To type the letter itself, for a show called "b" say, put it in quotes:
+`'b'`. Once a rip has started these no longer apply.
+
 ### Where rips go
 
 By default the main feature (the largest title) is ripped to

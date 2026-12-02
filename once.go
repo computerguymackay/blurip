@@ -309,11 +309,21 @@ func (s *session) prepare(ctx context.Context, dev string) (*plannedRip, error) 
 }
 
 func (s *session) prepareDisc(ctx context.Context, dev string) (*plannedRip, error) {
+	// holdAsk is called before the disc's first question: it waits for
+	// the other drives' questions to finish, then turns on b (back) and s
+	// (skip this disc) for this disc's questions, until they're done.
 	var release func()
 	holdAsk := func() {
-		if release == nil && s.askLock != nil {
-			release = s.askLock()
+		if release != nil {
+			return
 		}
+		unlock := func() {}
+		if s.askLock != nil {
+			unlock = s.askLock()
+		}
+		noBack, noSkip := s.ask.AllowBack(), s.ask.AllowSkip()
+		fmt.Fprintln(s.out, "(Answer b to go back, or s to skip this disc.)")
+		release = func() { noSkip(); noBack(); unlock() }
 	}
 	defer func() {
 		if release != nil {
@@ -424,8 +434,20 @@ func (s *session) prepareDisc(ctx context.Context, dev string) (*plannedRip, err
 		// waiting for that, and the questions below must not hold it up
 		// (or ending the read later, holding the question lock, deadlocks).
 		doneReading()
-		c, fix, handled, err := s.alreadyRipped(ctx, dev, info, name, disc.ID, prev, job, holdAsk)
-		if handled || err != nil {
+		var c ripChoice
+		var fix *fixPlan
+		var handled bool
+		for {
+			c, fix, handled, err = s.alreadyRipped(ctx, dev, info, name, disc.ID, prev, job, holdAsk)
+			if !errors.Is(err, prompt.ErrBack) {
+				break
+			}
+			fmt.Fprintln(s.out, "\nStarting this disc's questions again.")
+		}
+		switch {
+		case errors.Is(err, prompt.ErrSkip):
+			return nil, s.skipDisc(ctx, dev, job, name, "")
+		case handled || err != nil:
 			return nil, err
 		}
 		if fix != nil {
@@ -436,41 +458,54 @@ func (s *session) prepareDisc(ctx context.Context, dev string) (*plannedRip, err
 		// Otherwise it is ripped again as usual.
 	}
 
-	// Decide what to rip.
-	choice := ripChoice{Titles: []makemkv.Title{title}, Name: name}
-	switch {
-	case s.boxSet != nil:
-		if choice, err = s.planBoxSet(ctx, info, name, disc.ID, doneReading, holdAsk); err != nil {
-			return nil, err
+	// Decide what to rip. b goes back to the first question (box sets:
+	// b inside Change goes back to the summary instead).
+	var choice ripChoice
+	for {
+		choice = ripChoice{Titles: []makemkv.Title{title}, Name: name}
+		switch {
+		case s.boxSet != nil:
+			choice, err = s.planBoxSet(ctx, info, name, disc.ID, doneReading, holdAsk)
+		case s.cfg.RipMode == config.RipAsk && !s.quiet:
+			holdAsk()
+			choice, err = s.askWhatToRip(info, title, name)
+		default:
+			choice, err = s.checkNotBoxSet(info, name, choice, holdAsk)
 		}
-	case s.cfg.RipMode == config.RipAsk && !s.quiet:
-		holdAsk()
-		if choice, err = s.askWhatToRip(info, title, name); err != nil {
-			return nil, err
+		if !errors.Is(err, prompt.ErrBack) {
+			break
 		}
-	default:
-		if choice, err = s.checkNotBoxSet(info, name, choice, holdAsk); err != nil {
-			return nil, err
-		}
+		fmt.Fprintln(s.out, "\nStarting this disc's questions again.")
+	}
+	if errors.Is(err, prompt.ErrSkip) {
+		choice, err = ripChoice{Skip: true}, nil
+	}
+	if err != nil {
+		return nil, err
 	}
 	if choice.Skip {
-		why := "skipped at your request"
-		if choice.SkipWhy != "" {
-			why = choice.SkipWhy
-		}
-		s.view.Log("– %s: %s", name, why)
-		job.FinishedAt, job.Status, job.FailureReason = s.now(), store.StatusSkipped, why
-		if _, err := s.store.RecordJob(dbctx, job); err != nil {
-			return nil, err
-		}
-		s.eject(ctx, dev)
-		return nil, nil
+		return nil, s.skipDisc(ctx, dev, job, name, choice.SkipWhy)
 	}
 	p := &plannedRip{dev: dev, job: job, choice: choice, kind: info.Disc.Kind(), readyAt: s.now(), namer: namer}
 	if s.boxSet != nil && choice.Folder != "" {
 		p.done = s.boxSet.begin(choice.Folder)
 	}
 	return p, nil
+}
+
+// skipDisc records a disc as skipped (why: "" = at your request) and
+// ejects it.
+func (s *session) skipDisc(ctx context.Context, dev string, job store.Job, name, why string) error {
+	if why == "" {
+		why = "skipped at your request"
+	}
+	s.view.Log("– %s: %s", name, why)
+	job.FinishedAt, job.Status, job.FailureReason = s.now(), store.StatusSkipped, why
+	if _, err := s.store.RecordJob(context.WithoutCancel(ctx), job); err != nil {
+		return err
+	}
+	s.eject(ctx, dev)
+	return nil
 }
 
 // execute rips a prepared disc, records the job and ejects the disc.

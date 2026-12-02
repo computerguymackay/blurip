@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -419,6 +420,7 @@ func (s *session) planBoxSet(ctx context.Context, info *makemkv.Info, name strin
 	// Every disc's plan is shown for checking: episode detection can't be
 	// trusted. With -s it isn't: the plan as detected is taken.
 	cand, splittable := boxset.SplitCandidate(sel)
+	var allTracks *bool
 	if s.quiet {
 		if splittable {
 			warnings = append(warnings, fmt.Sprintf("title %d (%s, %d chapters) may be several episodes in one; it is ripped as one episode (not checked: -s)",
@@ -455,11 +457,27 @@ func (s *session) planBoxSet(ctx context.Context, info *makemkv.Info, name strin
 			b, ok, err := s.lastBoxSet(dbctx, show)
 			return b, ok && err == nil
 		}
-		if plan, err = askEpisodes(s.ask, s.out, info, lbl, sel, notes, warnings, plan, next, last, s.queue); err != nil {
-			return ripChoice{}, err
-		}
-		if len(plan.titles) == 0 {
-			return ripChoice{Skip: true}, nil
+		for {
+			chosen, err := askEpisodes(s.ask, s.out, info, lbl, sel, notes, warnings, plan, next, last, s.queue)
+			if err != nil {
+				return ripChoice{}, err
+			}
+			if len(chosen.titles) == 0 {
+				return ripChoice{Skip: true}, nil
+			}
+			// Asked before anything is saved, so b or s here still
+			// leaves the box set as it was.
+			allTracks, err = s.boxSetTracks(dbctx, s.savedShow(dbctx, chosen.show, chosen.season), holdAsk)
+			if errors.Is(err, prompt.ErrBack) {
+				plan = chosen
+				fmt.Fprintln(s.out, "\nBack to the summary.")
+				continue
+			}
+			if err != nil {
+				return ripChoice{}, err
+			}
+			plan = chosen
+			break
 		}
 	}
 
@@ -472,8 +490,19 @@ func (s *session) planBoxSet(ctx context.Context, info *makemkv.Info, name strin
 	bs.ripping[r.key()], bs.current = r, &r
 	bs.notify()
 	c := plan.choice(name)
-	c.AllTracks, err = s.boxSetTracks(dbctx, plan.show, holdAsk)
+	if s.quiet {
+		allTracks, err = s.boxSetTracks(dbctx, plan.show, holdAsk)
+	}
+	c.AllTracks = allTracks
 	return c, err
+}
+
+// savedShow is show as its box set spells it, if season was started.
+func (s *session) savedShow(ctx context.Context, show string, season int) string {
+	if b, ok, err := s.store.FindBoxSet(ctx, show, season); err == nil && ok {
+		return b.Show
+	}
+	return show
 }
 
 // lastBoxSet is the season of show ripped most recently ("" = of any
@@ -578,9 +607,30 @@ func discWord(n int) string {
 // nextEpisode gives the first episode for a show and season, and
 // lastSeason the season of a show ripped last, so changing them suggests
 // where the show got to.
+//
+// b at the summary returns prompt.ErrBack; b at a question under Change
+// goes back to the summary, with the plan as it was before Change.
 func askEpisodes(ask *prompt.Prompter, out io.Writer, info *makemkv.Info, lbl boxset.Label, sel boxset.Selection, notes, warnings []string, plan episodePlan,
 	nextEpisode func(show string, season int) int, lastSeason func(show string) (store.BoxSet, bool), queue bool) (episodePlan, error) {
-	printEpisodePlan(out, info, lbl, sel, notes, warnings, plan, queue)
+	for {
+		printEpisodePlan(out, info, lbl, sel, notes, warnings, plan, queue)
+		change, err := askSummary(ask, plan)
+		if err != nil || !change {
+			return plan, err
+		}
+		changed, err := changeEpisodes(ask, out, info, plan, nextEpisode, lastSeason)
+		if errors.Is(err, prompt.ErrBack) {
+			fmt.Fprintln(out, "\nBack to the summary: nothing was changed.")
+			continue
+		}
+		return changed, err
+	}
+}
+
+// askSummary asks whether to rip a box set disc as planned. It returns
+// change if the plan is to be changed; plan.titles is emptied to skip
+// the disc.
+func askSummary(ask *prompt.Prompter, plan episodePlan) (change bool, err error) {
 
 	def := "rip"
 	if len(plan.titles) == 0 {
@@ -592,18 +642,23 @@ func askEpisodes(ask *prompt.Prompter, out io.Writer, info *makemkv.Info, lbl bo
 		{Value: "skip", Label: "Skip this disc"},
 	}, def)
 	if err != nil {
-		return plan, err
+		return false, err
 	}
 	switch what {
 	case "skip":
-		plan.titles = nil
-		return plan, nil
+		return false, prompt.ErrSkip
 	case "rip":
 		if len(plan.titles) > 0 {
-			return plan, nil
+			return false, nil
 		}
 	}
+	return true, nil
+}
 
+// changeEpisodes asks for a box set disc's show, season, first episode,
+// titles and splits.
+func changeEpisodes(ask *prompt.Prompter, out io.Writer, info *makemkv.Info, plan episodePlan,
+	nextEpisode func(show string, season int) int, lastSeason func(show string) (store.BoxSet, bool)) (episodePlan, error) {
 	oldShow, oldSeason := plan.show, plan.season
 	show, err := ask.String("Show name", plan.show)
 	if err != nil {
