@@ -39,6 +39,7 @@ type fixStep struct {
 // fixPlan is how a box set disc is to be fixed or ripped again.
 type fixPlan struct {
 	whole   bool // rip the whole disc again, same episodes
+	remove  bool // take the disc out of the box set: every episode deleted
 	box     store.BoxSet
 	discID  int64
 	discNo  int
@@ -238,6 +239,33 @@ func (s *session) askFix(ctx context.Context, p *fixPlan, order []int, byID map[
 	return true, "", nil
 }
 
+// askRemove plans taking a disc out of its box set (a film put in by
+// mistake, say): its episodes' rips, encoded files and queue entries are
+// deleted and the later discs move down to close the hole. ok false
+// means don't (why says why).
+func (s *session) askRemove(ctx context.Context, p *fixPlan, byID map[int]makemkv.Title, oldEp map[int]int) (ok bool, why string, err error) {
+	p.remove = true
+	if err := s.planFix(ctx, p, nil, byID, oldEp); errors.As(err, new(cantFixError)) {
+		fmt.Fprintf(s.out, "%v\n", err)
+		return false, err.Error(), nil
+	} else if err != nil {
+		return false, "", err
+	}
+	s.printFix(p)
+	if ok, err = s.ask.YesNo(fmt.Sprintf("Remove this disc from %s season %d?", p.box.Show, p.box.Season), false); err != nil || !ok {
+		return false, "fixing it was cancelled", err
+	}
+	return true, "", nil
+}
+
+// label names the fix's disc for the log: its episodes after the fix.
+func (p *fixPlan) label() string {
+	if p.remove {
+		return fmt.Sprintf("%s season %d", p.box.Show, p.box.Season)
+	}
+	return p.box.Show + " " + boxset.Range(p.box.Season, p.start, len(p.steps))
+}
+
 // askDoneBoxSetDisc shows a box set disc that was ripped before and asks
 // what to do with it. It returns nil (and why) to skip it.
 //
@@ -329,6 +357,7 @@ func (s *session) askDoneBoxSetDiscOnce(ctx context.Context, info *makemkv.Info,
 			{Value: "again", Label: "Rip the whole disc again (same episodes; the rips are replaced)"},
 			{Value: "fix", Label: "Fix it: its titles, their order or its first episode; only titles not ripped before are ripped"},
 			{Value: "rename", Label: fmt.Sprintf("Rename the show or change the season (all of %s season %d)", p.box.Show, p.box.Season)},
+			{Value: "remove", Label: "Remove it from the box set (it isn't part of it): delete its episodes; later discs move down"},
 		}, "skip")
 		if err != nil {
 			return nil, "", err
@@ -359,6 +388,12 @@ func (s *session) askDoneBoxSetDiscOnce(ctx context.Context, info *makemkv.Info,
 		p.whole = true
 		for _, id := range order {
 			p.steps = append(p.steps, fixStep{title: byID[id], ep: oldEp[id], oldEp: oldEp[id], rip: true})
+		}
+		return p, "", nil
+	case "remove":
+		ok, why, err := s.askRemove(ctx, p, byID, oldEp)
+		if err != nil || !ok {
+			return nil, why, err
 		}
 		return p, "", nil
 	}
@@ -482,7 +517,11 @@ func (p *fixPlan) changes() bool {
 }
 
 func (s *session) printFix(p *fixPlan) {
-	fmt.Fprintln(s.out, "\nThe fix:")
+	if p.remove {
+		fmt.Fprintln(s.out, "\nRemoving the disc from the box set:")
+	} else {
+		fmt.Fprintln(s.out, "\nThe fix:")
+	}
 	for _, st := range p.steps {
 		var what string
 		switch {
@@ -702,7 +741,7 @@ func (s *session) executeFix(ctx context.Context, pr *plannedRip) error {
 	dbctx := context.WithoutCancel(ctx)
 	p, job, dev := pr.fix, pr.job, pr.dev
 	start := s.now()
-	label := p.box.Show + " " + boxset.Range(p.box.Season, p.start, len(p.steps))
+	label := p.label()
 	s.view.SetDisc(label, p.ripDir+string(filepath.Separator))
 	var err error
 	if job.ID, err = s.store.StartJob(dbctx, job); err != nil {
@@ -861,6 +900,9 @@ func (p *fixPlan) summary() string {
 		parts = append(parts, fmt.Sprintf("later episodes %s–%s renumbered %s–%s",
 			p.code(first), p.code(last), p.code(first+p.delta), p.code(last+p.delta)))
 	}
+	if p.remove {
+		return "removed from the box set: " + strings.Join(parts, "; ")
+	}
 	return "fixed: " + strings.Join(parts, "; ")
 }
 
@@ -919,10 +961,12 @@ func boxSetFix(ctx context.Context, dbPath string, args []string, in io.Reader, 
 	var p *fixPlan
 	var disc store.BoxSetDisc
 	for {
+		removing := false
 		if discNo < 0 {
 			what, err := ask.Choice(fmt.Sprintf("What needs fixing in %s season %d?", b.Show, b.Season), []prompt.Option{
 				{Value: "disc", Label: "A disc's episodes: their order, an extra, a missed episode, the first episode, a gap in the numbering"},
 				{Value: "rename", Label: "The show's name or the season number (every disc of it)"},
+				{Value: "remove", Label: "Remove a disc that isn't part of it (a film put in by mistake): delete its episodes; later discs move down"},
 				{Value: "cancel", Label: "Cancel: change nothing"},
 			}, "disc")
 			switch {
@@ -940,6 +984,7 @@ func boxSetFix(ctx context.Context, dbPath string, args []string, in io.Reader, 
 				}
 				return err
 			}
+			removing = what == "remove"
 		}
 		var err error
 		disc, err = pickBoxSetDisc(ask, b, discs, discNo)
@@ -989,7 +1034,12 @@ func boxSetFix(ctx context.Context, dbPath string, args []string, in io.Reader, 
 			}
 			return nil
 		}
-		ok, why, err := s.askFix(ctx, p, order, byID, oldEp, needsDisc)
+		var why string
+		if removing {
+			ok, why, err = s.askRemove(ctx, p, byID, oldEp)
+		} else {
+			ok, why, err = s.askFix(ctx, p, order, byID, oldEp, needsDisc)
+		}
 		if errors.Is(err, prompt.ErrBack) {
 			continue
 		} else if err != nil {
@@ -1025,7 +1075,7 @@ func boxSetFix(ctx context.Context, dbPath string, args []string, in io.Reader, 
 	if why != "" {
 		return errors.New(why)
 	}
-	board.Logf("✓ %s %s: %s", b.Show, boxset.Range(b.Season, p.start, len(p.steps)), job.Note)
+	board.Logf("✓ %s: %s", p.label(), job.Note)
 	return nil
 }
 

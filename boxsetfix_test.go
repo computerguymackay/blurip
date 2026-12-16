@@ -635,7 +635,7 @@ func TestBoxSetFixFirstEpisode(t *testing.T) {
 	}
 
 	// b (or Cancel) at the first menu changes nothing.
-	for _, answers := range []string{"b\n", "3\n"} {
+	for _, answers := range []string{"b\n", "4\n"} {
 		out, err := h.fixWithoutDisc(answers, "Friends", "1")
 		if err != nil || !strings.Contains(out, "Nothing was changed.") {
 			t.Errorf("%q: %v\n%s", answers, err, out)
@@ -690,5 +690,78 @@ func TestBoxSetCarriesOnFromDatabase(t *testing.T) {
 	}
 	if b, _, _ := h.store.FindBoxSet(context.Background(), "Friends", 2); b.NextEpisode != 10 {
 		t.Errorf("Friends season 2 next episode = %d", b.NextEpisode)
+	}
+}
+
+// A disc that isn't part of the box set (a film put in by mistake) is
+// taken out: its episodes are deleted, the later discs move down.
+func TestBoxSetFixRemoveDisc(t *testing.T) {
+	ctx := context.Background()
+	h := newFixHarness(t)
+	h.queueing()
+	h.mustDisc("FRIENDS_S1_D1", "\n") // S01E01–S01E03
+	h.mustDisc("FRIENDS_S1_D2", "\n") // S01E04–S01E06: the film
+	h.mustDisc("FRIENDS_S1_D3", "\n") // S01E07–S01E09
+	h.encoded("S01E05")
+	h.encoded("S01E08")
+	film := h.discID("S1 D2")
+
+	out, err := h.fixWithoutDisc("3\n2\ny\n", "Friends", "1") // remove; disc 2; go ahead
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	for _, want := range []string{"Removing the disc from the box set:", "delete  title 1", "(was S01E04)",
+		"Later discs: S01E07–S01E09 become S01E04–S01E06", "Remove this disc from Friends season 1?", "removed from the box set"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	if got := files(t, h.season()); got != "S01E01.mkv=title1 S01E02.mkv=title2 S01E03.mkv=title3 S01E04.mkv=title1 S01E05.mkv=title2 S01E06.mkv=title3" {
+		t.Errorf("rips: %s", got)
+	}
+	if got := files(t, h.shows()); got != "S01E05.en.srt=srt S01E08 S01E05.mp4=enc S01E08" {
+		t.Errorf("encodes: %s", got)
+	}
+	if _, ok, _ := h.store.EpisodesForDisc(ctx, film); ok {
+		t.Error("the film is still in the box set")
+	}
+	if got := episodesOf(t, h.store, h.discID("S1 D3")); got != "1:4 2:5 3:6" {
+		t.Errorf("disc 3 numbering: %s", got)
+	}
+	b, _, _ := h.store.FindBoxSet(ctx, "Friends", 1)
+	if b.NextEpisode != 7 || b.LastDisc != 3 {
+		t.Errorf("box set = %+v", b)
+	}
+	es, _ := h.store.Encodes(ctx)
+	for _, e := range es {
+		if e.Status == store.EncodeWaiting && strings.Contains(e.SourcePath, "S01E0") {
+			if _, err := os.Stat(e.SourcePath); err != nil {
+				t.Errorf("queue entry for a missing rip: %+v", e)
+			}
+		}
+	}
+}
+
+// Removing the last disc, from the menu when it's put in again: the
+// season carries on after the disc before.
+func TestDoneDiscRemoveLast(t *testing.T) {
+	ctx := context.Background()
+	h := newFixHarness(t)
+	h.mustDisc("FRIENDS_S1_D1", "\n")
+	h.mustDisc("FRIENDS_S1_D2", "\n")
+	ejects := h.drive.ejects
+	out := h.mustDisc("FRIENDS_S1_D2", "5\ny\n") // remove it; go ahead
+	if !strings.Contains(out, "Remove it from the box set") || h.drive.ejects != ejects+1 {
+		t.Errorf("output:\n%s", out)
+	}
+	b, _, _ := h.store.FindBoxSet(ctx, "Friends", 1)
+	if b.NextEpisode != 4 || b.LastDisc != 1 {
+		t.Errorf("box set = %+v", b)
+	}
+	if got := files(t, h.season()); got != "S01E01.mkv=title1 S01E02.mkv=title2 S01E03.mkv=title3" {
+		t.Errorf("rips: %s", got)
+	}
+	if out := h.mustDisc("FRIENDS_S1_D3", "\n"); !strings.Contains(out, "Friends S01E04–S01E06") {
+		t.Errorf("next disc:\n%s", out)
 	}
 }

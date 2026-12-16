@@ -329,8 +329,8 @@ func (s *session) planBoxSet(ctx context.Context, info *makemkv.Info, name strin
 			return ripChoice{}, err
 		}
 		if film {
-			return ripChoice{Skip: true,
-				SkipWhy: "looks like a film; blurip is in box-set mode, so it wasn't ripped. Rip films with plain `blurip` (without -B)"}, nil
+			fmt.Fprintln(s.out, "Ripping it as a film: no box set is changed.")
+			return ripChoice{Film: true}, nil
 		}
 	}
 	// A disc labelled with two seasons ("SEASON6AND7") belongs to the

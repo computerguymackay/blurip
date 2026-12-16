@@ -300,7 +300,7 @@ func (s *session) handle(ctx context.Context, dev string) error {
 func (s *session) prepare(ctx context.Context, dev string) (*plannedRip, error) {
 	p, err := s.prepareDisc(ctx, dev)
 	if p != nil {
-		if s.queue && s.boxSet == nil && s.canAsk {
+		if s.queue && (s.boxSet == nil || p.choice.Film) && s.canAsk {
 			p.tracks = &trackAsker{s: s}
 		}
 		s.askLater(ctx, p)
@@ -413,9 +413,15 @@ func (s *session) prepareDisc(ctx context.Context, dev string) (*plannedRip, err
 	// A film can be renamed while it rips: asked outright if its name
 	// looks like a code, otherwise offered ("ask every time" mode asks
 	// for the name before ripping instead).
+	filmNamer := func() *discNamer {
+		if s.canAsk && s.cfg.RipMode != config.RipAsk {
+			return &discNamer{s: s, discID: disc.ID, code: name, optional: !rip.LooksLikeCode(name)}
+		}
+		return nil
+	}
 	var namer *discNamer
-	if s.canAsk && s.boxSet == nil && s.cfg.RipMode != config.RipAsk {
-		namer = &discNamer{s: s, discID: disc.ID, code: name, optional: !rip.LooksLikeCode(name)}
+	if s.boxSet == nil {
+		namer = filmNamer()
 	}
 	s.view.SetDisc(name, "")
 
@@ -466,6 +472,14 @@ func (s *session) prepareDisc(ctx context.Context, dev string) (*plannedRip, err
 		switch {
 		case s.boxSet != nil:
 			choice, err = s.planBoxSet(ctx, info, name, disc.ID, doneReading, holdAsk)
+			if err == nil && choice.Film {
+				// Ripped as plain blurip would: the box set isn't touched.
+				choice = ripChoice{Titles: []makemkv.Title{title}, Name: name, Film: true}
+				if s.cfg.RipMode == config.RipAsk {
+					choice, err = s.askWhatToRip(info, title, name)
+					choice.Film = true
+				}
+			}
 		case s.cfg.RipMode == config.RipAsk && !s.quiet:
 			holdAsk()
 			choice, err = s.askWhatToRip(info, title, name)
@@ -485,6 +499,9 @@ func (s *session) prepareDisc(ctx context.Context, dev string) (*plannedRip, err
 	}
 	if choice.Skip {
 		return nil, s.skipDisc(ctx, dev, job, name, choice.SkipWhy)
+	}
+	if choice.Film {
+		namer = filmNamer()
 	}
 	p := &plannedRip{dev: dev, job: job, choice: choice, kind: info.Disc.Kind(), readyAt: s.now(), namer: namer}
 	if s.boxSet != nil && choice.Folder != "" {

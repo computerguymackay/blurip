@@ -416,10 +416,10 @@ func TestBoxSetFilmInserted(t *testing.T) {
 	disc("FRIENDS_S1_D1", "\n")
 	ejects := h.drive.ejects
 
-	// A film, put in by mistake: ejected, recorded as skipped, numbering untouched.
-	out := disc("WILD_CARD", "y\n")
+	// A film: ripped as plain blurip would, the box set untouched.
+	out := disc("WILD_CARD", "y\n\n")
 	for _, want := range []string{`"Wild Card" doesn't look like part of a box set`, "Is this a film? [y/N]",
-		"Wild Card: looks like a film; blurip is in box-set mode"} {
+		"Ripping it as a film: no box set is changed."} {
 		if !strings.Contains(out, want) {
 			t.Errorf("film: output lacks %q:\n%s", want, out)
 		}
@@ -430,11 +430,14 @@ func TestBoxSetFilmInserted(t *testing.T) {
 	if n := next(); n != 4 {
 		t.Errorf("next episode = %d after the film, want 4", n)
 	}
-	if j := h.history(t)[0]; j.Status != store.StatusSkipped || !strings.Contains(j.FailureReason, "looks like a film") {
+	if j := h.history(t)[0]; j.Status != store.StatusSucceeded {
 		t.Errorf("film job = %+v", j)
 	}
-	if _, err := os.Stat(filepath.Join(h.sess.cfg.OutputDir, "Wild Card")); err == nil {
-		t.Error("the film was ripped")
+	if _, err := os.Stat(filepath.Join(h.sess.cfg.OutputDir, "Wild Card", "Wild Card.mkv")); err != nil {
+		t.Errorf("the film wasn't ripped as a film: %v", err)
+	}
+	if d, ok, _ := h.store.EpisodesForDisc(ctx, h.history(t)[0].DiscID); ok {
+		t.Errorf("the film was numbered as episodes: %+v", d)
 	}
 
 	// A TV disc with a useless label: not a film, so it carries on, but its

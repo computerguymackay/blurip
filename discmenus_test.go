@@ -104,3 +104,22 @@ func TestFilmAskModeBackAndSkip(t *testing.T) {
 		t.Errorf("jobs = %+v", jobs)
 	}
 }
+
+// In box-set mode with -Q, a disc you say is a film is ripped and queued
+// as a film: to the films folder, asked whether it's foreign.
+func TestBoxSetFilmQueued(t *testing.T) {
+	ctx := context.Background()
+	h := newSplitHarness(t)
+	out := h.disc("WILD_CARD", "y\n\n\n")
+	if !strings.Contains(out, "Is Wild Card a foreign film?") {
+		t.Errorf("not asked whether it's foreign:\n%s", out)
+	}
+	es, _ := h.store.Encodes(ctx)
+	if len(es) != 1 || es[0].DestDir != h.sess.cfg.MoviesDir || es[0].Chapters != "" ||
+		es[0].SourcePath != filepath.Join(h.sess.cfg.OutputDir, "Wild Card", "Wild Card.mkv") {
+		t.Errorf("queue = %+v", es)
+	}
+	if bs, _ := h.store.BoxSets(ctx); len(bs) != 0 {
+		t.Errorf("box sets = %+v", bs)
+	}
+}

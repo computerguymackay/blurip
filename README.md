@@ -219,8 +219,9 @@ shown; you can change the titles, show, season or episode numbers, or
 skip the disc), with a warning when something looks off: a disc out of
 order, an unusually long title, or a label that covers two seasons. A disc whose
 label has no show, season or disc number at all is asked about: if it's a
-film, it is ejected without being ripped and the box set's numbering is
-left alone (rip films with plain `blurip`). The other way round, if you
+film, it is ripped as plain `blurip` would rip it (into the films folder,
+and with `-Q` queued as a film) and the box set's numbering is left
+alone, so one drive can rip a film while another rips a box set. The other way round, if you
 put a box-set disc in without `-B` (its titles look like several TV
 episodes), blurip asks whether it is a box set and, if so, ejects it
 instead of ripping just one title. Two box sets in
@@ -313,6 +314,16 @@ move down with it, renamed as above.
 While fixing, answer `b` to any question to go back to the first menu;
 `boxset fix`'s first menu also has Cancel. Nothing is changed until you
 answer yes to "Go ahead?".
+
+A disc that isn't part of the box set at all (a film put in by mistake)
+can be taken out: choose "Remove a disc that isn't part of it" in
+`blurip boxset fix SHOW SEASON`, or "Remove it from the box set" in the
+menu for a ripped disc under `-B`. Its episodes' rips, encoded files and
+queue entries are deleted, every later disc moves down to close the hole,
+and the season carries on as if the disc had never been ripped. It shows
+the plan and asks before doing anything. Put a film back in afterwards
+and blurip offers to rip it again; if it asks "Is this a film?", answer
+yes to rip it as a film.
 
 A whole season put under the wrong show name or season number can be
 renamed: run `blurip boxset fix SHOW SEASON` (without a disc number) and

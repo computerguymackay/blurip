@@ -33,6 +33,10 @@ type ripChoice struct {
 	// AllTracks, in -Q mode, says whether the encodes keep every audio and
 	// subtitle track (box sets: asked once per show); nil = not answered.
 	AllTracks *bool
+
+	// Film: in box-set mode, a disc you said is a film, ripped as plain
+	// blurip would (not numbered as episodes).
+	Film bool
 }
 
 // askWhatToRip shows the disc's titles and asks which to rip and what to

@@ -279,8 +279,19 @@ func (s *Store) RenumberDisc(ctx context.Context, boxSetID, discID int64, discNo
 				return err
 			}
 		}
-		_, err := tx.ExecContext(ctx, "UPDATE box_sets SET next_episode = MAX(1, next_episode + ?), updated_at = ? WHERE id = ?",
-			delta, fmtTime(now), boxSetID)
+		if _, err := tx.ExecContext(ctx, "UPDATE box_sets SET next_episode = MAX(1, next_episode + ?), updated_at = ? WHERE id = ?",
+			delta, fmtTime(now), boxSetID); err != nil {
+			return err
+		}
+		if len(eps) > 0 {
+			return nil
+		}
+		// The disc was taken out: if it was the last, the last is now the
+		// disc with the latest episodes left (0 = none).
+		_, err := tx.ExecContext(ctx, `
+			UPDATE box_sets SET last_disc = COALESCE(
+				(SELECT disc_no FROM disc_episodes WHERE box_set_id = ? ORDER BY episode DESC LIMIT 1), 0)
+			WHERE id = ? AND last_disc = ?`, boxSetID, boxSetID, discNo)
 		return err
 	})
 }
