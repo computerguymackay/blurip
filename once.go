@@ -435,6 +435,9 @@ func (s *session) prepareDisc(ctx context.Context, dev string) (*plannedRip, err
 	if err != nil {
 		return nil, err
 	}
+	if ripped && strings.HasPrefix(prev.Note, removedNote) {
+		ripped = false // taken out of its box set: as if never ripped
+	}
 	if ripped {
 		// Done reading: a disc being numbered in another drive may be
 		// waiting for that, and the questions below must not hold it up

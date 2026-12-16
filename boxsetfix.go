@@ -878,6 +878,10 @@ func (s *session) applyFix(dbctx context.Context, p *fixPlan, staging string, re
 	return moved, "", nil
 }
 
+// removedNote starts the history note of a disc taken out of its box
+// set: nothing of its rip is left, so it counts as never ripped.
+const removedNote = "removed from the box set: "
+
 // summary says what the fix did, for the log and the history.
 func (p *fixPlan) summary() string {
 	if p.whole {
@@ -901,7 +905,7 @@ func (p *fixPlan) summary() string {
 			p.code(first), p.code(last), p.code(first+p.delta), p.code(last+p.delta)))
 	}
 	if p.remove {
-		return "removed from the box set: " + strings.Join(parts, "; ")
+		return removedNote + strings.Join(parts, "; ")
 	}
 	return "fixed: " + strings.Join(parts, "; ")
 }

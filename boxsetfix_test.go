@@ -761,7 +761,9 @@ func TestDoneDiscRemoveLast(t *testing.T) {
 	if got := files(t, h.season()); got != "S01E01.mkv=title1 S01E02.mkv=title2 S01E03.mkv=title3" {
 		t.Errorf("rips: %s", got)
 	}
-	if out := h.mustDisc("FRIENDS_S1_D3", "\n"); !strings.Contains(out, "Friends S01E04–S01E06") {
-		t.Errorf("next disc:\n%s", out)
+	// Put back in, it's a new disc again: not "already ripped".
+	out = h.mustDisc("FRIENDS_S1_D2", "\n")
+	if strings.Contains(out, "already ripped") || !strings.Contains(out, "Friends S01E04–S01E06") {
+		t.Errorf("the removed disc put back in:\n%s", out)
 	}
 }
