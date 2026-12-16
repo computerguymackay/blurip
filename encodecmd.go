@@ -342,7 +342,7 @@ func editQueue(ctx context.Context, s *store.Store, cfg config.Config, p *prompt
 		case "", "q":
 			return nil
 		case "a":
-			if err := addToQueue(ctx, s, cfg, p, out); err != nil {
+			if err := addToQueue(ctx, s, cfg, p, out, presets); err != nil {
 				return err
 			}
 			continue
@@ -527,14 +527,19 @@ func askExistingDir(p *prompt.Prompter, out io.Writer, question string) (string,
 }
 
 // addToQueue adds past rips that aren't queued, or files by path.
-func addToQueue(ctx context.Context, s *store.Store, cfg config.Config, p *prompt.Prompter, out io.Writer) error {
+func addToQueue(ctx context.Context, s *store.Store, cfg config.Config, p *prompt.Prompter, out io.Writer,
+	presets func() ([]handbrake.Category, error)) error {
 	how, err := p.Choice("Add:", []prompt.Option{
 		{Value: "rips", Label: "Past rips that aren't in the queue"},
 		{Value: "path", Label: "An MKV file, or a folder of them, by path"},
+		{Value: "again", Label: "Encode a finished one again (its rip must still be on disk)"},
 		{Value: "back", Label: "Back"},
 	}, "rips")
 	if err != nil || how == "back" {
 		return err
+	}
+	if how == "again" {
+		return encodeAgain(ctx, s, cfg, p, out, presets)
 	}
 	var add []store.Encode
 	if how == "rips" {
@@ -561,6 +566,86 @@ func addToQueue(ctx context.Context, s *store.Store, cfg config.Config, p *promp
 		fmt.Fprintf(out, "Added %d.\n", len(add))
 	}
 	return nil
+}
+
+// encodeAgain queues finished encodes again, with the settings they had,
+// then offers to change them (tracks, say: a film encoded in the wrong
+// language). The new encode replaces the earlier one if it has the same
+// preset; see encoder.removeOtherFormat.
+func encodeAgain(ctx context.Context, s *store.Store, cfg config.Config, p *prompt.Prompter, out io.Writer,
+	presets func() ([]handbrake.Category, error)) error {
+	done, err := s.EncodeHistory(ctx, false, 0)
+	if err != nil {
+		return err
+	}
+	queued, err := s.Encodes(ctx, store.EncodeEncoding, store.EncodeWaiting, store.EncodeFailed)
+	if err != nil {
+		return err
+	}
+	key := func(e store.Encode) string { return e.SourcePath + "\x00" + e.Chapters }
+	seen := map[string]bool{}
+	for _, e := range queued {
+		seen[key(e)] = true
+	}
+	var can []store.Encode
+	gone := 0
+	for _, e := range done { // the latest first
+		if e.Status != store.EncodeDone || seen[key(e)] {
+			continue
+		}
+		seen[key(e)] = true
+		if _, err := os.Stat(e.SourcePath); err != nil {
+			gone++
+			continue
+		}
+		can = append(can, e)
+	}
+	if gone > 0 {
+		fmt.Fprintf(out, "%d finished encode(s) can't be encoded again: their rips have been deleted (rip the disc again).\n", gone)
+	}
+	if len(can) == 0 {
+		fmt.Fprintln(out, "There are no finished encodes whose rips are still on disk.")
+		return nil
+	}
+	const most = 40
+	if len(can) > most {
+		can = can[:most]
+	}
+	fmt.Fprintln(out, "Finished encodes whose rips are still on disk (newest first):")
+	for i, e := range can {
+		_, preset := handbrake.SplitRef(e.Preset)
+		fmt.Fprintf(out, "  %2d) %s  %s  (%s, %s)\n", i+1, e.FinishedAt.Local().Format("2006-01-02"), e.Title, preset, tracksLabel(e))
+	}
+	ans, err := p.String("Which (e.g. 1,3 or 2-5; Enter for none)", "")
+	if err != nil || strings.TrimSpace(ans) == "" {
+		return err
+	}
+	nums, err := parseSelection(ans, len(can))
+	if err != nil {
+		fmt.Fprintf(out, "  %v\n", err)
+		return nil
+	}
+	var added []store.Encode
+	for _, n := range nums {
+		old := can[n-1]
+		e := store.Encode{
+			JobID: old.JobID, SourcePath: old.SourcePath, DiscKind: old.DiscKind, Title: old.Title,
+			Preset: old.Preset, AllTracks: old.AllTracks, TracksAnswered: old.TracksAnswered,
+			DestDir: old.DestDir, DestName: old.DestName, RipAfter: old.RipAfter, Chapters: old.Chapters,
+			QueuedAt: time.Now(),
+		}
+		if e.ID, err = s.AddEncode(ctx, e); err != nil {
+			return err
+		}
+		e.Status = store.EncodeWaiting
+		added = append(added, e)
+	}
+	fmt.Fprintf(out, "Added %d, with the same settings as before. With the same preset, the new encode replaces the old one.\n", len(added))
+	es, err := s.Encodes(ctx, store.EncodeEncoding, store.EncodeWaiting, store.EncodeFailed)
+	if err != nil {
+		return err
+	}
+	return editEntries(ctx, s, cfg, p, out, es, added, presets)
 }
 
 // multiEpisodeRE matches a box set title holding several episodes:

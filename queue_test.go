@@ -665,3 +665,50 @@ func TestEditQueueMoveAndGroup(t *testing.T) {
 		t.Errorf("queue = %s (from %s), want %s\n%s", got, start, want, &out)
 	}
 }
+
+// A finished film encoded again with all tracks: queued with its old
+// settings, tracks changed, and the MKV replaces the earlier MP4.
+func TestEncodeAgainAllTracks(t *testing.T) {
+	ctx := context.Background()
+	h := newEncoderHarness(t)
+	h.enc.cfg.DeleteAfterEncode = false
+	if err := h.enc.run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	mp4 := filepath.Join(h.enc.cfg.MoviesDir, "Wild Card", "Wild Card.mp4")
+	if _, err := os.Stat(mp4); err != nil {
+		t.Fatal(err)
+	}
+
+	var out strings.Builder
+	// a → encode again → 1; Change → Tracks → all; then finish.
+	p := prompt.NewPrompter(strings.NewReader("a\n3\n1\n2\n2\n\n"), &out)
+	noPresets := func() ([]handbrake.Category, error) { return nil, errors.New("not needed") }
+	if err := editQueue(ctx, h.store, h.enc.cfg, p, &out, noPresets); err != nil {
+		t.Fatalf("%v\n%s", err, &out)
+	}
+	es, _ := h.store.Encodes(ctx, store.EncodeWaiting)
+	if len(es) != 1 || !es[0].AllTracks || es[0].DestName != h.entry.DestName || es[0].Preset != h.entry.Preset || es[0].ID == h.entry.ID {
+		t.Fatalf("queue = %+v\n%s", es, &out)
+	}
+	if err := h.enc.run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(h.enc.cfg.MoviesDir, "Wild Card", "Wild Card.mkv")); err != nil {
+		t.Errorf("no MKV: %v\n%s", err, h.out)
+	}
+	if _, err := os.Stat(mp4); err == nil {
+		t.Errorf("the earlier MP4 was kept\n%s", h.out)
+	}
+
+	// Its rip deleted: it can't be encoded again.
+	os.Remove(h.src)
+	out.Reset()
+	p = prompt.NewPrompter(strings.NewReader("a\n3\n\n"), &out)
+	if err := editQueue(ctx, h.store, h.enc.cfg, p, &out, noPresets); err != nil {
+		t.Fatalf("%v\n%s", err, &out)
+	}
+	if !strings.Contains(out.String(), "1 finished encode(s) can't be encoded again") {
+		t.Errorf("output:\n%s", &out)
+	}
+}

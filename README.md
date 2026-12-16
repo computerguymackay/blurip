@@ -394,7 +394,13 @@ another entry), change its tracks (standard or all), preset,
 destination or what happens to its rip (kept, deleted, or as set up),
 remove it, retry a failed one, or add past rips or any MKV
 files by path (you're asked whether each film is foreign, and each show
-once). `g` puts the whole queue in order: DVDs first, Blu-rays first, TV
+once). Add also offers **Encode a finished one again**: it lists finished
+encodes whose rips are still on disk, queues the ones you pick with the
+settings they had, and lets you change them straight away, for example
+all tracks for a film that came out in the wrong language. With the same
+preset, the new encode replaces the old one, even when it changes from MP4
+to MKV. (If the rip was deleted, put the disc in again: blurip asks to rip
+it again.) `g` puts the whole queue in order: DVDs first, Blu-rays first, TV
 box sets first or films first (each show's episodes kept together), or
 back to the order they were added, which is the order it runs in unless
 you change it. `-U` works while `blurip encode` is running in another

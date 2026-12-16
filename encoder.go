@@ -382,6 +382,7 @@ func (e *encoder) encodeOne(ctx context.Context, row *driveRow, en store.Encode)
 	if err := os.Rename(tmp, final); err != nil {
 		return fail(fmt.Sprintf("moving the encode into place: %v", err))
 	}
+	e.removeOtherFormat(dbctx, row, en, final)
 	en.Status, en.OutputPath, en.BytesOut, en.FinishedAt = store.EncodeDone, final, out.Size(), e.now()
 	en.Length = srcLen
 	if deleteRip {
@@ -407,6 +408,30 @@ func (e *encoder) encodeOne(ctx context.Context, row *driveRow, en store.Encode)
 	row.Log("✓ %s → %s (%s → %s in %s%s)", en.Title, final, humanize.IBytes(uint64(en.BytesIn)),
 		humanize.IBytes(uint64(en.BytesOut)), formatDuration(e.now().Sub(start)), deleted)
 	return true, nil
+}
+
+// removeOtherFormat deletes an earlier encode of the same rip (and
+// chapters) with the same preset, of the same name but the other format:
+// encoded again with other tracks, a Blu-ray's MP4 becomes an MKV, and the
+// MP4 is what it replaces. Encodes with other presets are kept.
+func (e *encoder) removeOtherFormat(ctx context.Context, row *driveRow, en store.Encode, final string) {
+	prev, err := e.store.EncodesForSource(ctx, en.SourcePath)
+	if err != nil {
+		row.Log("⚠ couldn't look for an earlier encode to replace: %v", err)
+		return
+	}
+	stem := strings.TrimSuffix(final, filepath.Ext(final))
+	for _, p := range prev {
+		if p.ID == en.ID || p.Status != store.EncodeDone || p.Preset != en.Preset || p.Chapters != en.Chapters ||
+			p.OutputPath == "" || p.OutputPath == final || strings.TrimSuffix(p.OutputPath, filepath.Ext(p.OutputPath)) != stem {
+			continue
+		}
+		if err := os.Remove(p.OutputPath); err == nil {
+			row.Log("  replaced the earlier encode %s", p.OutputPath)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			row.Log("⚠ couldn't delete the earlier encode %s: %v", p.OutputPath, err)
+		}
+	}
 }
 
 // checkRoom returns an error wrapping errNoRoom (and the
