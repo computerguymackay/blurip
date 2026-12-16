@@ -235,8 +235,10 @@ Some discs have no title per episode: the whole disc is one long title,
 with chapters marking the episodes (Spaced: 2h50m and 35 chapters for 7
 episodes; Angry Kid: 29 minutes and 25 chapters for 25 one-minute
 episodes). blurip spots a disc whose only episode-length title has
-chapters, and asks how many episodes it holds, listing the counts that
-share the chapters out evenly with the length each episode would be:
+chapters. It first asks whether it has the show, season and first episode
+right ("That's right", or change them), then asks how many episodes the
+title holds, listing the counts that share the chapters out evenly with
+the length each episode would be:
 
 ```
 How many episodes are in title 0 (29m32s, 25 chapters)?
@@ -250,8 +252,11 @@ The default is the count that gives a usual TV episode length (7 × 24
 minutes for Spaced), or one episode if none does. It shows each
 episode's chapters (episode 1: chapters 1-5, episode 2: chapters 6-10,
 ...), and you can change them if they don't divide evenly (an intro or
-an extra credits chapter). Choosing Change for a disc's episodes asks the
-same of any long title with chapters.
+an extra credits chapter). The summary that follows has two Change
+options, and each comes back to the summary: "Change the show, season or
+first episode" leaves the split alone, and "Change the titles or how title
+N splits into episodes" asks the titles and the split again (and of any
+long title with chapters).
 
 The title is ripped once, as `Spaced/Season 01/Spaced - S01E01-E07.mkv`,
 and with `-Q` an encode of each episode's chapters is queued: HandBrake
@@ -261,7 +266,7 @@ once its last episode is encoded. Without `-Q`, add the rip with
 `blurip encode -U` and it is split the same way. Numbering carries on
 from the last episode in it (the next disc starts at S01E08). Such a disc
 can be renamed with its season like any other, but not fixed or ripped
-again.
+again (it can be removed from the box set, though).
 
 #### Fixing a disc ripped before
 
@@ -319,7 +324,9 @@ A disc that isn't part of the box set at all (a film put in by mistake)
 can be taken out: choose "Remove a disc that isn't part of it" in
 `blurip boxset fix SHOW SEASON`, or "Remove it from the box set" in the
 menu for a ripped disc under `-B`. Its episodes' rips, encoded files and
-queue entries are deleted, every later disc moves down to close the hole,
+queue entries are deleted (a title split into episodes by chapters
+included: its one rip and every episode's encode), every later disc moves
+down to close the hole,
 and the season carries on as if the disc had never been ripped. It shows
 the plan and asks before doing anything. Put a film back in afterwards
 and blurip offers to rip it again; if it asks "Is this a film?", answer

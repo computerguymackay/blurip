@@ -129,7 +129,7 @@ func TestBoxSetSkipDisc(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "sr1"), []byte("FRIENDS_S1_D1"), 0o644)
 	h.sess.cfg.MakeMKVCon = fakeBoxSetMakeMKV(t, dir)
 	h.sess.boxSet = &boxSetState{}
-	h.sess.ask = prompt.NewPrompter(strings.NewReader("3\n"), h.out)
+	h.sess.ask = prompt.NewPrompter(strings.NewReader("4\n"), h.out)
 	if err := h.sess.handleDisc(context.Background(), "/dev/sr1"); err != nil {
 		t.Fatal(err)
 	}

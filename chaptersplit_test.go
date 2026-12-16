@@ -86,7 +86,7 @@ func TestBoxSetSplitTitle(t *testing.T) {
 	ctx := context.Background()
 	h := newSplitHarness(t)
 	// 7 episodes (the guess), split evenly, rip, not a foreign show.
-	out := h.disc("SPACED_S1_D1", "\n\n\n\n")
+	out := h.disc("SPACED_S1_D1", "\n\n\n\n\n")
 	for _, want := range []string{
 		"title 2 is the only episode-length title, and is 2h50m28s long with 35 chapters",
 		"How many episodes are in title 2 (2h50m28s, 35 chapters)?", "1) 1 episode (don't split it)",
@@ -121,7 +121,7 @@ func TestBoxSetSplitTitle(t *testing.T) {
 	}
 
 	// The next disc carries on after the seventh episode.
-	out = h.disc("SPACED_S1_D2", "\n\n\n")
+	out = h.disc("SPACED_S1_D2", "\n\n\n\n")
 	if !strings.Contains(out, "Yes, rip as Spaced S01E08–S01E14") {
 		t.Errorf("second disc:\n%s", out)
 	}
@@ -160,7 +160,7 @@ func runHistoryDetail(t *testing.T, s *store.Store, id int64) string {
 // Saying it's one episode rips it as one, as before.
 func TestBoxSetSplitDeclined(t *testing.T) {
 	h := newSplitHarness(t)
-	out := h.disc("SPACED_S1_D1", "1\n\n\n")
+	out := h.disc("SPACED_S1_D1", "\n1\n\n\n")
 	if !strings.Contains(out, "Yes, rip as Spaced S01E01\n") && !strings.Contains(out, "Yes, rip as Spaced S01E01 ") {
 		t.Errorf("output:\n%s", out)
 	}
@@ -281,7 +281,7 @@ func TestEncoderChaptersTooShort(t *testing.T) {
 func TestSplitDiscRename(t *testing.T) {
 	ctx := context.Background()
 	h := newSplitHarness(t)
-	h.disc("SPACED_S1_D1", "\n\n\n\n")
+	h.disc("SPACED_S1_D1", "\n\n\n\n\n")
 	es, _ := h.store.Encodes(ctx)
 	shows := filepath.Join(h.sess.cfg.ShowsDir, "Spaced", "Season 01")
 	os.MkdirAll(shows, 0o755)
@@ -333,5 +333,87 @@ func TestSplitDiscFix(t *testing.T) {
 	out, err = h.fixWithoutDisc("1\n1\n\n1,2\n", "Friends", "1")
 	if err != nil || !strings.Contains(out, "can't be renumbered: S01E04 onwards are one title split by chapters") {
 		t.Errorf("renumbering: %v\n%s", err, out)
+	}
+}
+
+// A disc split by chapters can be removed from its box set: its one rip,
+// every episode's encode and queue entry go, and later discs move down.
+func TestSplitDiscRemove(t *testing.T) {
+	h := newFixHarness(t)
+	h.queueing()
+	ctx := context.Background()
+	h.mustDisc("FRIENDS_S1_D1", "\n") // S01E01–S01E03
+	// Disc 2: one title split into three episodes, queued, one encoded.
+	d2, _ := h.store.UpsertDisc(ctx, store.Disc{Fingerprint: "split", VolumeLabel: "FRIENDS_S1_D2", Name: "Friends S1 D2"}, time.Now())
+	if _, err := h.store.AssignEpisodes(ctx, "Friends", 1, 2, d2.ID, []store.Episode{{TitleID: 0, Episode: 4, Chapters: "1-3,4-6,7-9"}}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	rip := filepath.Join(h.season(), "Friends - S01E04-E06.mkv")
+	os.WriteFile(rip, []byte("split"), 0o644)
+	for i, ch := range []string{"1-3", "4-6", "7-9"} {
+		name := boxset.FileName("Friends", 1, 4+i)
+		e := store.Encode{SourcePath: rip, Title: name, Chapters: ch, DestDir: h.sess.cfg.ShowsDir,
+			DestName: filepath.Join("Friends", "Season 01", name), QueuedAt: time.Now()}
+		id, err := h.store.AddEncode(ctx, e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 1 {
+			os.MkdirAll(h.shows(), 0o755)
+			out := filepath.Join(h.shows(), name+".mp4")
+			os.WriteFile(out, []byte("enc"), 0o644)
+			e.ID, e.Status, e.OutputPath, e.FinishedAt = id, store.EncodeDone, out, time.Now()
+			h.store.FinishEncode(ctx, e)
+		}
+	}
+	h.mustDisc("FRIENDS_S1_D3", "\n") // S01E07–S01E09
+
+	out, err := h.fixWithoutDisc("3\n2\ny\n", "Friends", "1") // remove; disc 2; go ahead
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	for _, want := range []string{"(was S01E04–S01E06, split by chapters): its rip, encoded files and queue entries",
+		"Later discs: S01E07–S01E09 become S01E04–S01E06"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	if got := files(t, h.season()); got != "S01E01.mkv=title1 S01E02.mkv=title2 S01E03.mkv=title3 S01E04.mkv=title1 S01E05.mkv=title2 S01E06.mkv=title3" {
+		t.Errorf("rips: %s", got)
+	}
+	if got := files(t, h.shows()); got != "" {
+		t.Errorf("encodes left: %s", got)
+	}
+	es, _ := h.store.EncodesForSource(ctx, rip)
+	for _, e := range es {
+		if e.Status == store.EncodeWaiting {
+			t.Errorf("still queued: %+v", e)
+		}
+	}
+	if _, ok, _ := h.store.EpisodesForDisc(ctx, d2.ID); ok {
+		t.Error("the split disc is still in the box set")
+	}
+	if b, _, _ := h.store.FindBoxSet(ctx, "Friends", 1); b.NextEpisode != 7 {
+		t.Errorf("next episode = %d", b.NextEpisode)
+	}
+}
+
+// With the split disc in the drive, its menu offers to remove it too.
+func TestSplitDiscRemoveInDrive(t *testing.T) {
+	ctx := context.Background()
+	h := newSplitHarness(t)
+	h.disc("SPACED_S1_D1", "\n\n\n\n\n")
+	out := h.disc("SPACED_S1_D1", "3\ny\n") // remove it; go ahead
+	if !strings.Contains(out, "Remove it from the box set") || !strings.Contains(out, "removed from the box set") {
+		t.Errorf("output:\n%s", out)
+	}
+	if _, err := os.Stat(filepath.Join(h.sess.cfg.OutputDir, "Spaced", "Season 01", "Spaced - S01E01-E07.mkv")); err == nil {
+		t.Error("the rip is still there")
+	}
+	if es, _ := h.store.Encodes(ctx); len(es) != 7 || es[0].Status != store.EncodeRemoved {
+		t.Errorf("queue = %+v", es)
+	}
+	if b, _, _ := h.store.FindBoxSet(ctx, "Spaced", 1); b.NextEpisode != 1 || b.LastDisc != 0 {
+		t.Errorf("box set = %+v", b)
 	}
 }

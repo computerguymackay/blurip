@@ -137,7 +137,7 @@ func itoa(n int) string { return strconv.Itoa(n) }
 func TestFixDiscSwapExtraForEpisode(t *testing.T) {
 	h := newFixHarness(t)
 	h.queueing()
-	h.mustDisc("FRIENDS_S1_D1", "2\n\n\n\n1,2,4\n") // Change: titles 1, 2 and the extra
+	h.mustDisc("FRIENDS_S1_D1", "3\n1,2,4\n\n") // Change: titles 1, 2 and the extra
 	h.mustDisc("FRIENDS_S1_D2", "\n")
 	h.encoded("S01E03")
 
@@ -178,8 +178,8 @@ func TestFixDiscSwapExtraForEpisode(t *testing.T) {
 func TestFixDiscShiftsLaterEpisodes(t *testing.T) {
 	h := newFixHarness(t)
 	h.queueing()
-	h.mustDisc("FRIENDS_S1_D1", "2\n\n\n\n1,2\n") // title 3 missed
-	h.mustDisc("FRIENDS_S1_D2", "\n")             // S01E03–S01E05
+	h.mustDisc("FRIENDS_S1_D1", "3\n1,2\n\n") // title 3 missed
+	h.mustDisc("FRIENDS_S1_D2", "\n")         // S01E03–S01E05
 	done := h.encoded("S01E03")
 
 	out := h.mustDisc("FRIENDS_S1_D1", "3\n\n1,2,3\ny\n")
@@ -234,7 +234,7 @@ func TestFixDiscReorder(t *testing.T) {
 // A failed rip changes nothing.
 func TestFixDiscRipFails(t *testing.T) {
 	h := newFixHarness(t)
-	h.mustDisc("FRIENDS_S1_D1", "2\n\n\n\n1,2\n")
+	h.mustDisc("FRIENDS_S1_D1", "3\n1,2\n\n")
 	h.mustDisc("FRIENDS_S1_D2", "\n")
 	before := files(t, h.season())
 	t.Setenv("FAIL_MKV", "1")
@@ -346,8 +346,8 @@ func TestBoxSetFixReorderWithoutDisc(t *testing.T) {
 // Without the disc: an extra is deleted and the next disc moves back.
 func TestBoxSetFixDropExtraWithoutDisc(t *testing.T) {
 	h := newFixHarness(t)
-	h.mustDisc("FRIENDS_S1_D1", "2\n\n\n\n1,2,4\n") // the extra as S01E03
-	h.mustDisc("FRIENDS_S1_D2", "\n")               // S01E04–S01E06
+	h.mustDisc("FRIENDS_S1_D1", "3\n1,2,4\n\n") // the extra as S01E03
+	h.mustDisc("FRIENDS_S1_D2", "\n")           // S01E04–S01E06
 	// No disc number: asked which.
 	out, err := h.fixWithoutDisc("1\n1\n\n1,2\ny\n", "Friends", "1") // a disc; disc 1; …
 	if err != nil {

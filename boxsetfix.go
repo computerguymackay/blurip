@@ -34,6 +34,7 @@ type fixStep struct {
 	ep    int  // its episode after the fix
 	oldEp int  // its episode before; 0 = it wasn't one
 	rip   bool // rip it (new, or nothing of it is left, or the whole disc again)
+	parts int  // dropped: how many episodes it was (more than 1: split by chapters)
 }
 
 // fixPlan is how a box set disc is to be fixed or ripped again.
@@ -62,6 +63,12 @@ func (p *fixPlan) base(ep int) string { return boxset.FileName(p.box.Show, p.box
 func (p *fixPlan) ripPath(ep int) string { return filepath.Join(p.ripDir, p.base(ep)+".mkv") }
 
 func (p *fixPlan) code(ep int) string { return boxset.Code(p.box.Season, ep) }
+
+// span is the episodes a dropped title was: "S01E05", or "S01E01–S01E07"
+// for one split by chapters.
+func (p *fixPlan) span(st fixStep) string {
+	return boxset.Range(p.box.Season, st.oldEp, max(1, st.parts))
+}
 
 // ripSteps returns the titles to rip and their file names.
 func (p *fixPlan) ripSteps() ([]makemkv.Title, []string) {
@@ -239,13 +246,33 @@ func (s *session) askFix(ctx context.Context, p *fixPlan, order []int, byID map[
 	return true, "", nil
 }
 
-// askRemove plans taking a disc out of its box set (a film put in by
-// mistake, say): its episodes' rips, encoded files and queue entries are
-// deleted and the later discs move down to close the hole. ok false
-// means don't (why says why).
-func (s *session) askRemove(ctx context.Context, p *fixPlan, byID map[int]makemkv.Title, oldEp map[int]int) (ok bool, why string, err error) {
-	p.remove = true
-	if err := s.planFix(ctx, p, nil, byID, oldEp); errors.As(err, new(cantFixError)) {
+// newRemovePlan plans taking a disc out of its box set (a film put in
+// by mistake, say): every episode of it is deleted, a title split by
+// chapters included, and the later discs move down to close the hole.
+// titles gives the titles' lengths, if known.
+func newRemovePlan(d store.DiscEpisodes, discID int64, ripDir string, titles map[int]makemkv.Title) *fixPlan {
+	p := &fixPlan{remove: true, box: d.BoxSet, discID: discID, discNo: d.DiscNo, first: d.Episodes[0].Episode,
+		folder: filepath.Join(d.BoxSet.Show, boxset.SeasonFolder(d.BoxSet.Season)), ripDir: ripDir}
+	p.after = p.first
+	n := 0
+	for _, e := range d.Episodes {
+		t, ok := titles[e.TitleID]
+		if !ok {
+			t = makemkv.Title{ID: e.TitleID}
+		}
+		p.dropped = append(p.dropped, fixStep{title: t, oldEp: e.Episode, parts: e.Parts()})
+		p.first = min(p.first, e.Episode)
+		p.after = max(p.after, e.Episode+e.Parts()-1)
+		n += e.Parts()
+	}
+	p.start, p.delta = p.first, -n
+	return p
+}
+
+// askRemove shows what taking a disc out of its box set does and asks to
+// go ahead. ok false means don't (why says why).
+func (s *session) askRemove(ctx context.Context, p *fixPlan) (ok bool, why string, err error) {
+	if err := s.laterEpisodes(ctx, p); errors.As(err, new(cantFixError)) {
 		fmt.Fprintf(s.out, "%v\n", err)
 		return false, err.Error(), nil
 	} else if err != nil {
@@ -316,12 +343,21 @@ func (s *session) askDoneBoxSetDiscOnce(ctx context.Context, info *makemkv.Info,
 			what, err := s.ask.Choice("What now?", []prompt.Option{
 				{Value: "skip", Label: "Skip it"},
 				{Value: "rename", Label: fmt.Sprintf("Rename the show or change the season (all of %s season %d)", d.BoxSet.Show, d.BoxSet.Season)},
+				{Value: "remove", Label: "Remove it from the box set (it isn't part of it): delete its episodes; later discs move down"},
 			}, "skip")
 			if err != nil {
 				return nil, "", err
 			}
-			if what == "skip" {
+			switch what {
+			case "skip":
 				return nil, fmt.Sprintf("already ripped successfully (job %d); skipped at your request", prev.ID), nil
+			case "remove":
+				p := newRemovePlan(d, discID, ripDir, byID)
+				ok, why, err := s.askRemove(ctx, p)
+				if err != nil || !ok {
+					return nil, why, err
+				}
+				return p, "", nil
 			}
 			done, err := s.askSeasonRename(ctx, d.BoxSet)
 			if err != nil {
@@ -391,7 +427,8 @@ func (s *session) askDoneBoxSetDiscOnce(ctx context.Context, info *makemkv.Info,
 		}
 		return p, "", nil
 	case "remove":
-		ok, why, err := s.askRemove(ctx, p, byID, oldEp)
+		p := newRemovePlan(d, discID, p.ripDir, byID)
+		ok, why, err := s.askRemove(ctx, p)
 		if err != nil || !ok {
 			return nil, why, err
 		}
@@ -445,19 +482,30 @@ func (s *session) planFix(ctx context.Context, p *fixPlan, ids []int, byID map[i
 	if p.close && p.nextAt > 0 {
 		p.delta = last + 1 - p.nextAt
 	}
-	if p.delta != 0 {
-		all, err := s.store.BoxSetEpisodes(ctx, p.box.ID)
-		if err != nil {
-			return err
-		}
-		for _, e := range all {
-			if e.DiscID != p.discID && e.Episode > p.after {
-				if e.Chapters != "" {
-					return cantFixError(fmt.Sprintf("the later episodes can't be renumbered: %s onwards are one title split by chapters, so this disc has to keep %d episodes",
-						p.code(e.Episode), p.after-p.first+1))
+	return s.laterEpisodes(ctx, p)
+}
+
+// laterEpisodes finds the episodes after the plan's disc, which move by
+// p.delta (none if it's 0). A later title split by chapters can't move.
+func (s *session) laterEpisodes(ctx context.Context, p *fixPlan) error {
+	if p.delta == 0 {
+		return nil
+	}
+	all, err := s.store.BoxSetEpisodes(ctx, p.box.ID)
+	if err != nil {
+		return err
+	}
+	for _, e := range all {
+		if e.DiscID != p.discID && e.Episode > p.after {
+			if e.Chapters != "" {
+				if p.remove {
+					return cantFixError(fmt.Sprintf("the later episodes can't be renumbered: %s onwards are one title split by chapters, so this disc can't be removed",
+						p.code(e.Episode)))
 				}
-				p.later = append(p.later, e)
+				return cantFixError(fmt.Sprintf("the later episodes can't be renumbered: %s onwards are one title split by chapters, so this disc has to keep %d episodes",
+					p.code(e.Episode), p.after-p.first+1))
 			}
+			p.later = append(p.later, e)
 		}
 	}
 	return nil
@@ -537,6 +585,11 @@ func (s *session) printFix(p *fixPlan) {
 		fmt.Fprintf(s.out, "    %s  title %-3d %8s  %s\n", p.code(st.ep), st.title.ID, titleLen(st.title), what)
 	}
 	for _, st := range p.dropped {
+		if st.parts > 1 {
+			fmt.Fprintf(s.out, "    delete  title %-3d %8s  (was %s, split by chapters): its rip, encoded files and queue entries\n",
+				st.title.ID, titleLen(st.title), p.span(st))
+			continue
+		}
 		fmt.Fprintf(s.out, "    delete  title %-3d %8s  (was %s): its rip, encoded file and queue entry\n",
 			st.title.ID, titleLen(st.title), p.code(st.oldEp))
 	}
@@ -622,6 +675,40 @@ func (s *session) collectOps(ctx context.Context, p *fixPlan) (*fixOps, error) {
 		return nil
 	}
 
+	// A title split by chapters: one rip, and an encode (queue entry and
+	// files) per episode.
+	dropSplit := func(st fixStep) error {
+		src := filepath.Join(p.ripDir, boxset.FileNameRange(p.box.Show, p.box.Season, st.oldEp, st.parts)+".mkv")
+		es, err := s.store.EncodesForSource(ctx, src)
+		if err != nil {
+			return err
+		}
+		where := slices.Clone(dirs)
+		for _, e := range es {
+			switch {
+			case e.Status == store.EncodeEncoding:
+				return fmt.Errorf("%s is being encoded; try again when it has finished", e.Title)
+			case e.Status == store.EncodeWaiting || e.Status == store.EncodeFailed:
+				e.Status = store.EncodeRemoved
+				ops.encodes = append(ops.encodes, e)
+			}
+			if e.OutputPath != "" && !slices.Contains(where, filepath.Dir(e.OutputPath)) {
+				where = append(where, filepath.Dir(e.OutputPath))
+			}
+		}
+		for ep := st.oldEp; ep < st.oldEp+st.parts; ep++ {
+			files, _, err := s.episodeFiles(ctx, p, ep, where)
+			if err != nil {
+				return err
+			}
+			ops.deletes = append(ops.deletes, files...)
+		}
+		if _, err := os.Lstat(src); err == nil {
+			ops.deletes = append(ops.deletes, src)
+		}
+		return nil
+	}
+
 	for _, st := range p.steps {
 		switch {
 		case st.rip && st.oldEp != 0:
@@ -635,6 +722,12 @@ func (s *session) collectOps(ctx context.Context, p *fixPlan) (*fixOps, error) {
 		}
 	}
 	for _, st := range p.dropped {
+		if st.parts > 1 {
+			if err := dropSplit(st); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		if err := drop(st.oldEp, false); err != nil {
 			return nil, err
 		}
@@ -897,7 +990,7 @@ func (p *fixPlan) summary() string {
 		}
 	}
 	for _, st := range p.dropped {
-		parts = append(parts, fmt.Sprintf("%s (title %d) deleted", p.code(st.oldEp), st.title.ID))
+		parts = append(parts, fmt.Sprintf("%s (title %d) deleted", p.span(st), st.title.ID))
 	}
 	if len(p.later) > 0 {
 		first, last := p.later[0].Episode, p.later[len(p.later)-1].Episode
@@ -1015,6 +1108,23 @@ func boxSetFix(ctx context.Context, dbPath string, args []string, in io.Reader, 
 			byID[e.TitleID] = t
 			titles = append(titles, t)
 		}
+		if removing {
+			p = newRemovePlan(d, disc.DiscID, ripDir, byID)
+			fmt.Fprintf(out, "\n%s: %s %s\n", dash(disc.Name), b.Show, boxset.Range(b.Season, p.first, p.after-p.first+1))
+			ok, why, err := s.askRemove(ctx, p)
+			if errors.Is(err, prompt.ErrBack) {
+				continue
+			} else if err != nil {
+				return err
+			}
+			if !ok {
+				if why == "fixing it was cancelled" {
+					return cancelled()
+				}
+				return nil
+			}
+			break
+		}
 		var order []int
 		var oldEp map[int]int
 		var ok bool
@@ -1038,12 +1148,7 @@ func boxSetFix(ctx context.Context, dbPath string, args []string, in io.Reader, 
 			}
 			return nil
 		}
-		var why string
-		if removing {
-			ok, why, err = s.askRemove(ctx, p, byID, oldEp)
-		} else {
-			ok, why, err = s.askFix(ctx, p, order, byID, oldEp, needsDisc)
-		}
+		ok, why, err := s.askFix(ctx, p, order, byID, oldEp, needsDisc)
 		if errors.Is(err, prompt.ErrBack) {
 			continue
 		} else if err != nil {

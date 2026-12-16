@@ -17,7 +17,7 @@ func TestBoxSetBackFromChange(t *testing.T) {
 	ctx := context.Background()
 	h := newSplitHarness(t)
 	// split as guessed, confirm; Change; wrong show name; b; rip; not foreign.
-	out := h.disc("SPACED_S1_D1", "\n\n2\nWrong Show\nb\n\n\n")
+	out := h.disc("SPACED_S1_D1", "\n\n\n2\nWrong Show\nb\n\n\n")
 	for _, want := range []string{"(Answer b to go back, or s to skip this disc.)", "Back to the summary: nothing was changed.",
 		"Yes, rip as Spaced S01E01–S01E07", "queued for encoding: 7 encodes"} {
 		if !strings.Contains(out, want) {
@@ -34,7 +34,7 @@ func TestBoxSetBackFromSummary(t *testing.T) {
 	ctx := context.Background()
 	h := newSplitHarness(t)
 	// split as guessed, confirm; b at the summary; this time 1 episode; rip; not foreign.
-	out := h.disc("SPACED_S1_D1", "\n\nb\n1\n\n\n")
+	out := h.disc("SPACED_S1_D1", "\n\n\nb\n\n1\n\n\n")
 	if !strings.Contains(out, "Starting this disc's questions again.") || strings.Count(out, "How many episodes are in title 2") != 2 {
 		t.Errorf("not asked again:\n%s", out)
 	}
@@ -48,8 +48,8 @@ func TestBoxSetSkipKey(t *testing.T) {
 	ctx := context.Background()
 	for name, answers := range map[string]string{
 		"first question": "s\n",
-		"under change":   "\n\n2\nSpaced\ns\n",
-		"foreign show":   "\n\n\ns\n",
+		"under change":   "\n\n\n2\nSpaced\ns\n",
+		"foreign show":   "\n\n\n\ns\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newSplitHarness(t)
@@ -77,7 +77,7 @@ func TestBoxSetSkipKey(t *testing.T) {
 func TestBoxSetQuotedShowName(t *testing.T) {
 	ctx := context.Background()
 	h := newSplitHarness(t)
-	h.disc("SPACED_S1_D1", "\n\n2\n's'\n\n\n\n\n\n\n")
+	h.disc("SPACED_S1_D1", "2\n's'\n\n\n\n\n\n\n")
 	if _, ok, _ := h.store.FindBoxSet(ctx, "s", 1); !ok {
 		t.Error("no box set called s")
 	}
@@ -121,5 +121,34 @@ func TestBoxSetFilmQueued(t *testing.T) {
 	}
 	if bs, _ := h.store.BoxSets(ctx); len(bs) != 0 {
 		t.Errorf("box sets = %+v", bs)
+	}
+}
+
+// A disc whose one long title may be several episodes: the show is asked
+// first, then the split, once; changing the name at the summary doesn't
+// ask the split again.
+func TestSplitDiscShowFirst(t *testing.T) {
+	ctx := context.Background()
+	h := newSplitHarness(t)
+	// Change the show: Angry Kid, season 1, first episode 1; split as
+	// guessed, confirm; at the summary change the first episode to 5; rip;
+	// not foreign.
+	out := h.disc("SPACED_S1_D1", "2\nAngry Kid\n1\n1\n\n\n2\n\n\n5\n\n\n")
+	show := strings.Index(out, "Is that the right show, season and first episode?")
+	split := strings.Index(out, "How many episodes are in title 2")
+	if show < 0 || split < show {
+		t.Errorf("the show wasn't asked before the split:\n%s", out)
+	}
+	if n := strings.Count(out, "How many episodes are in title 2"); n != 1 {
+		t.Errorf("split asked %d times:\n%s", n, out)
+	}
+	for _, want := range []string{"Show: Spaced, season 1, starting at episode 1 (S01E01)", "2) Change the show, season or first episode",
+		"3) Change the titles or how title 2 splits into episodes", "Yes, rip as Angry Kid S01E05–S01E11"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	if b, ok, _ := h.store.FindBoxSet(ctx, "Angry Kid", 1); !ok || b.NextEpisode != 12 {
+		t.Errorf("box set = %+v, %v", b, ok)
 	}
 }
